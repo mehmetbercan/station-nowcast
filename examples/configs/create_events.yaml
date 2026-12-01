@@ -1,0 +1,22 @@
+data:
+  input_path: "D:/PROJECTS/station-nowcast/examples/inputs/station_data.csv"
+  stations: [18352, 18186]
+
+  # Column names in the CSV
+  timestamp_column: "timestamp"
+  station_column: "station_id"
+  precipitation_column: "precip"
+  feature_columns:
+    - "insolationtime"
+    - "precip"
+
+events:
+  time_step_minutes: 60
+  mit_cold_hours: 1 # cold: Oct–Mar
+  mit_warm_hours: 2 # warm: Apr–Sep
+  global_event_buffer_hours: 1    # adds buffer hour after each event during determination of global events (for all stations)
+  event_total_threshold_1h: 1     # for event with total precip smaller than this will be ignored (unit should be same as input unit)
+  event_total_threshold_longer: 2 # for event greater than 1hr and with total precip smaller than this variable will be ignored (unit should be same as input unit)
+
+output:
+  directory: "D:/PROJECTS/station-nowcast/examples/outputs/training_inputs"

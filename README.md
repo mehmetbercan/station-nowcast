@@ -21,19 +21,18 @@ station-nowcast/
 │   └── usage.md
 ├── src/
 │   └── station_nowcast/
-│       ├── __init__.py
-│       ├── cli.py
-│       ├── config.py
-│       ├── data/
-│       │   ├── __init__.py
-│       │   ├── reader.py
-│       │   └── event_dataset.py
-│       ├── models/
-│       │   ├── __init__.py
-│       │   ├── base.py
-│       │   └── mlp.py
-│       ├── workflow.py
-│       └── results.py
+│      ├── __init__.py
+│      ├── cli.py                 # create-events, train, test commands
+│      ├── config.py
+│      ├── workflow.py            # coordinates the tool's operations
+│      ├── data/
+│      │   ├── __init__.py
+│      │   ├── reader.py          # reads standard-format precipitation data
+│      │   └── event_dataset.py   # creates event-based MLP inputs
+│      ├── models/
+│      │   ├── __init__.py
+│      │   └── mlp.py             # builds, trains, saves, and loads the MLP
+│      └── metrics.py             # evaluates test predictions
 └── tests/
     ├── test_reader.py
     ├── test_event_dataset.py
@@ -42,7 +41,8 @@ station-nowcast/
 ```  
 
 ## Installation  
-
+If you’re new to Python, please read [**Help for Novice Users.md**](docs/Help%20for%20Novice%20Users.md) first.  
+Please make sure to install Python 3.10, as it is currently the only supported version for TensorFlow.
 ```bash
 git clone https://github.com/mehmetbercan/station-nowcast.git
 cd station-nowcast
