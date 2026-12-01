@@ -7,7 +7,7 @@ name = "station-nowcast"
 version = "0.1.0"
 description = "A Python tool for creating probabilistic station-based precipitation nowcasting models"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = "==3.10.*"
 dependencies = [
     "click>=8.1",
     "joblib>=1.3",

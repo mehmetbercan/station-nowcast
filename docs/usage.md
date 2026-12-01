@@ -132,7 +132,7 @@ from station_nowcast.workflow import StationNowcastingWorkflow
 
 config = NowcastConfig.from_yaml("configs/example.yaml")
 workflow = StationNowcastingWorkflow(config)
-result = workflow.run()
+result = workflow.test()
 ```  
 
 Use the returned `result` to inspect or save the predictions, according to the result interface implemented by the project.  

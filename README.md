@@ -54,7 +54,7 @@ python -m pip install .
 Run the workflow from the command line:  
 
 ```bash
-station-nowcast run configs/example.yaml
+station-nowcast train --config D:/PROJECTS/station-nowcast/examples/configs/train.yaml
 ```  
 
 The workflow can also be used from Python. See [`docs/usage.md`](docs/usage.md)  
