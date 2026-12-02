@@ -27,12 +27,12 @@ The exact fields in the YAML depend on the implementation. Here are the examples
 
 
 ```bash
-station-nowcast create-events --config D:/PROJECTS/station-nowcast/examples/configs/create_events.yaml
+station-nowcast create-events --config D:/PROJECTS/station-nowcast/example/configs/create_events.yaml
 ```
 
 ```yaml
 data:
-  input_path: "D:/PROJECTS/station-nowcast/examples/inputs/station_data.csv"
+  input_path: "D:/PROJECTS/station-nowcast/example/inputs/station_data.csv"
   stations: [18352, 18186]
 
   # Column names in the CSV
@@ -52,25 +52,26 @@ events:
   event_total_threshold_longer: 2 # for event greater than 1hr and with total precip smaller than this variable will be ignored (unit should be same as input unit)
 
 output:
-  directory: "D:/PROJECTS/station-nowcast/examples/outputs/training_inputs"
+  directory: "D:/PROJECTS/station-nowcast/example/outputs/training_inputs"
 ```  
 
 2. train
 
 
 ```bash
-station-nowcast train --config D:/PROJECTS/station-nowcast/examples/configs/train.yaml
+station-nowcast train --config D:/PROJECTS/station-nowcast/example/configs/train.yaml
 ```  
 
 ```yaml
 # samples are joined across stations, so a missing feature at any selected station can exclude that timestamp from training. Choose stations and feature_columns accordingly.
 data:
-  inputs_dir: "D:/PROJECTS/station-nowcast/examples/outputs/training_inputs/events_2stations"
+  inputs_dir: "D:/PROJECTS/station-nowcast/example/outputs/training_inputs/events_2stations"
   stations: [18352, 18186]
 
 nowcast:
   target_station: 18186
   target_column: "cum_pcp"
+  time_step_minutes: 60  # Optional: it takes from the input csv otherwise.
   forecast_horizon_in_time_steps: 1
   feature_columns:
     - "cum_pcp"
@@ -87,7 +88,7 @@ training:
   epochs: 600
   patience: 50
   learning_rate: 0.001
-  verbose: 2
+  verbose: 1
   random_seed: 42
 
   # Aim for class intervals that distribute cumulative precipitation evenly.
@@ -102,46 +103,65 @@ training:
     - [32, 160]
 
 output:
-  model_dir: "D:/PROJECTS/station-nowcast/examples/outputs/models/mlp/v0"
+  model_dir: "D:/PROJECTS/station-nowcast/example/outputs/models/mlp/v0"
 ```  
+
+Training pairs each input with the observation in the same event exactly
+`time_step_minutes × forecast_horizon_in_time_steps` minutes later. 
+
+Training shuffles forecast pairs using `training.random_seed` and aims for an
+80/10/10 sample split. 
 
 3. test
 
 ```bash
-station-nowcast test --config D:/PROJECTS/station-nowcast/examples/configs/test.yaml
-```  
+station-nowcast test --config D:/PROJECTS/station-nowcast/example/configs/test.yaml
+```
 
 ```yaml
 training_config: "train.yaml"
+```
 
-data:
-  inputs_dir: "D:/PROJECTS/station-nowcast/examples/outputs/test_inputs"
+By default this evaluates `test.npz` in the model's sibling `.splits` directory.
+For another archive, set `data.split_file` to an absolute path or a path relative
+to the test YAML. To evaluate a separate directory of station event files, set
+`data.inputs_dir`. The existing `model_path` override is also supported.
 
-# Optional: override the model path from the training config.
-# model_path: "D:/.../custom_model.keras"
-```  
-Update the example fields to match the configuration options supported by the tool.  
+The three compressed NumPy files (`train.npz`, `validation.npz`, `test.npz`)
+are self-contained. Each stores model inputs (`X`, float32), the observed future
+value (`target`, float64), the input timestamp (`input_time`, datetime64) and
+JSON metadata (`schema`) with feature order, target name, class intervals,
+cadence and forecast horizon. Timezone-aware input times are stored in UTC;
+timezone-naive times retain their original clock values. To read one:
+
+```python
+import json
+import numpy as np
+
+with np.load("test.npz", allow_pickle=False) as data:
+    schema = json.loads(data["schema"].item())
+    lead = schema["time_step_minutes"] * schema["forecast_horizon_in_time_steps"]
+    target_time = data["input_time"] + np.timedelta64(lead, "m")
+    X, observed = data["X"], data["target"]
+```
 
 ## Python API  
 
 The workflow can also be called from Python:  
 
 ```python
-from station_nowcast.config import NowcastConfig
-from station_nowcast.workflow import StationNowcastingWorkflow
+from station_nowcast.config import TestConfig, load_yaml
+from station_nowcast.workflow import TestingWorkflow
 
-config = NowcastConfig.from_yaml("configs/example.yaml")
-workflow = StationNowcastingWorkflow(config)
-result = workflow.test()
+config = load_yaml("example/configs/test.yaml", TestConfig)
+metrics = TestingWorkflow(config).run()
 ```  
-
-Use the returned `result` to inspect or save the predictions, according to the result interface implemented by the project.  
 
 ## Outputs  
 
 The workflow is intended to save probabilistic precipitation predictions and any relevant evaluation or run artifacts to the configured output directory. Consult the configuration and model documentation for the exact output format.  
 
-## Troubleshooting  
+## Troubleshooting
 
 - Check that the input file path in the configuration exists.  
 - Confirm that the input data uses the format and columns expected by the data reader.  

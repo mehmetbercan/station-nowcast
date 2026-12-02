@@ -70,10 +70,13 @@ class StationDataReader:
         directory: str,
         target_column: str,
         feature_columns: Iterable[str],
+        *,
+        keep_missing: bool = False,
     ) -> pd.DataFrame:
-        """Load and inner-join event datasets across the configured stations."""
+        """Keep the full event timeline on request for exact-time target lookup."""
         columns = list(dict.fromkeys([target_column, *feature_columns]))
         frames = []
+        cadences = set()
 
         for station in stations:
             path = Path(directory) / f"{station}_training_data.joblib"
@@ -81,6 +84,8 @@ class StationDataReader:
                 raise FileNotFoundError(f"Event dataset not found: {path}")
 
             frame = joblib.load(path).sort_index()
+            if "time_step_minutes" in frame.attrs:
+                cadences.add(frame.attrs["time_step_minutes"])
             required = {*columns, "event_id"}
             missing = required - set(frame.columns)
             if missing:
@@ -97,6 +102,10 @@ class StationDataReader:
 
         combined = frames[0]
         for frame in frames[1:]:
-            combined = combined.join(frame, how="inner")
+            combined = combined.join(frame, how="outer" if keep_missing else "inner")
 
-        return combined.dropna().round(6)
+        if len(cadences) > 1:
+            raise ValueError("Station event files specify different time steps.")
+        if cadences:
+            combined.attrs["time_step_minutes"] = cadences.pop()
+        return (combined if keep_missing else combined.dropna()).round(6)

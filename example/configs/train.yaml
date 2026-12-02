@@ -1,11 +1,12 @@
 # samples are joined across stations, so a missing feature at any selected station can exclude that timestamp from training. Choose stations and feature_columns accordingly.
 data:
-  inputs_dir: "D:/PROJECTS/station-nowcast/examples/outputs/training_inputs/events_2stations"
+  inputs_dir: "D:/PROJECTS/station-nowcast/example/outputs/training_inputs/events_2stations"
   stations: [18352, 18186]
 
 nowcast:
   target_station: 18186
   target_column: "cum_pcp"
+  time_step_minutes: 60  # Optional: it takes from the input csv otherwise.
   forecast_horizon_in_time_steps: 1
   feature_columns:
     - "cum_pcp"
@@ -22,7 +23,7 @@ training:
   epochs: 600
   patience: 50
   learning_rate: 0.001
-  verbose: 2
+  verbose: 1
   random_seed: 42
 
   # Aim for class intervals that distribute cumulative precipitation evenly.
@@ -37,4 +38,4 @@ training:
     - [32, 160]
 
 output:
-  model_dir: "D:/PROJECTS/station-nowcast/examples/outputs/models/mlp/v0"
+  model_dir: "D:/PROJECTS/station-nowcast/example/outputs/models/mlp/v0"

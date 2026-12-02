@@ -1,4 +1,4 @@
 cff-version: 1.2.0
 message: "Citation information is coming soon."
-title: "Station Nowcast"
+title: "A Python Tool for Probabilistic Nowcasting of Precipitation Accumulation from Station Observations"
 type: software

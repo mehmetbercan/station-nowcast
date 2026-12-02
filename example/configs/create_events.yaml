@@ -1,5 +1,5 @@
 data:
-  input_path: "D:/PROJECTS/station-nowcast/examples/inputs/station_data.csv"
+  input_path: "D:/PROJECTS/station-nowcast/example/inputs/station_data.csv"
   stations: [18352, 18186]
 
   # Column names in the CSV
@@ -19,4 +19,4 @@ events:
   event_total_threshold_longer: 2 # for event greater than 1hr and with total precip smaller than this variable will be ignored (unit should be same as input unit)
 
 output:
-  directory: "D:/PROJECTS/station-nowcast/examples/outputs/training_inputs"
+  directory: "D:/PROJECTS/station-nowcast/example/outputs/training_inputs"

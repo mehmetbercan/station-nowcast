@@ -2,17 +2,17 @@
 
 import json
 import os
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 import pandas as pd
-#import tensorflow as tf
-from sklearn.model_selection import train_test_split
 
 from .config import CreateEventsConfig, TestConfig, TrainConfig
 from .data.event_dataset import EventDatasetCreator
 from .data.reader import StationDataReader
 from .metrics import calc_metrics, make_class_bins, to_class_indices
-from .models.mlp import MLPNowcaster
 
 
 class EventCreationWorkflow:
@@ -23,164 +23,253 @@ class EventCreationWorkflow:
         return self.creator.run()
 
 
+def _schema(cfg, minutes):
+    return {
+        "features": [f"{column}_{station}" for station in cfg.stations
+                     for column in cfg.feature_columns],
+        "target": f"{cfg.target_column}_{cfg.target_station}",
+        "time_step_minutes": minutes,
+        "forecast_horizon_in_time_steps": cfg.forecast_horizon_in_time_steps,
+        "class_intervals": [list(interval) for interval in cfg.class_intervals],
+    }
+
+
+def _step_minutes(data, event_column, configured):
+    recorded = data.attrs.get("time_step_minutes")
+    if configured is not None and recorded is not None and configured != recorded:
+        raise ValueError("nowcast.time_step_minutes differs from the event file cadence.")
+    if configured is None:
+        configured = recorded
+    if configured is not None:
+        if type(configured) is not int or configured <= 0:
+            raise ValueError("time_step_minutes must be a positive integer.")
+        return configured
+
+    # Older configs omit the cadence. Event creation writes the complete grid.
+    deltas = data.index.to_series().groupby(data[event_column]).diff().dropna().unique()
+    if len(deltas) == 1:
+        minutes = deltas[0] / pd.Timedelta(minutes=1)
+        if minutes >= 1 and float(minutes).is_integer():
+            return int(minutes)
+    raise ValueError("Set nowcast.time_step_minutes to the cadence used by create-events.")
+
+
+@dataclass
+class ForecastSamples:
+    X: np.ndarray
+    target: np.ndarray
+    input_time: np.ndarray
+    schema: dict
+
+    @classmethod
+    def from_events(cls, cfg, reader):
+        horizon = cfg.forecast_horizon_in_time_steps
+        if type(horizon) is not int or horizon < 1:
+            raise ValueError("forecast_horizon_in_time_steps must be a positive integer.")
+        data = reader.load_station_inputs(
+            stations=cfg.stations, directory=cfg.inputs_dir,
+            target_column=cfg.target_column, feature_columns=cfg.feature_columns,
+            keep_missing=True,
+        ).sort_index()
+        if (not isinstance(data.index, pd.DatetimeIndex)
+                or not data.index.is_unique or data.index.hasnans):
+            raise ValueError("Event inputs require unique, valid timestamps.")
+
+        event = f"event_id_{cfg.target_station}"
+        step = _step_minutes(data, event, cfg.time_step_minutes)
+        schema = _schema(cfg, step)
+        target_times = data.index + pd.Timedelta(minutes=step * horizon)
+        future = data[[schema["target"], event]].reindex(target_times)
+        future.index = data.index
+        predictors = data[schema["features"]]
+        observed = future[schema["target"]]
+        edges, _ = make_class_bins(cfg.class_intervals)
+        _, in_range = to_class_indices(observed.to_numpy(), edges)
+        valid = (data[event].notna() & data[event].eq(future[event])
+                 & predictors.notna().all(axis=1) & in_range)
+
+        return cls(
+            predictors.loc[valid].to_numpy(dtype=np.float32),
+            observed.loc[valid].to_numpy(dtype=np.float64),
+            data.index[valid].to_numpy(dtype="datetime64[ns]"),
+            schema,
+        )
+
+    def labels(self):
+        edges, _ = make_class_bins(self.schema["class_intervals"])
+        labels, valid = to_class_indices(self.target, edges)
+        if not valid.all():
+            raise ValueError("Split contains targets outside the configured classes.")
+        return labels
+
+    def split(self, seed):
+        """Shuffle forecast pairs and give each timestamp exactly one split owner."""
+        n = len(self.target)
+        if n < 10:
+            raise ValueError("At least 10 valid forecast pairs are required for the 80/10/10 split.")
+        order = np.random.default_rng(seed).permutation(n)
+        starts = self.input_time.astype("datetime64[ns]").astype(np.int64)
+        lead = pd.Timedelta(minutes=self.schema["time_step_minutes"]
+                            * self.schema["forecast_horizon_in_time_steps"]).value
+        owners = {}
+        assignment = np.full(n, -1, dtype=np.int8)
+        counts = np.zeros(3, dtype=int)
+        weights = np.array([0.8, 0.1, 0.1])
+
+        # Give each split a disjoint pair, even for a single short storm.
+        # Each pair touches at most two others at a fixed positive lead.
+        split_id = 0
+        for i in order:
+            start = int(starts[i])
+            end = start + lead
+            if start in owners or end in owners:
+                continue
+            owners[start] = owners[end] = split_id
+            assignment[i] = split_id
+            counts[split_id] += 1
+            split_id += 1
+            if split_id == len(weights):
+                break
+
+        for i in order:
+            if assignment[i] >= 0:
+                continue
+            start = int(starts[i])
+            end = start + lead
+            left, right = owners.get(start), owners.get(end)
+            if left is not None and right is not None and left != right:
+                continue
+            owner = left if left is not None else right
+            if owner is None:
+                # Neither endpoint is reserved. Favor the most underfilled split.
+                owner = int(np.argmax(weights * (counts.sum() + 1) - counts))
+            owners[start] = owners[end] = owner
+            assignment[i] = owner
+            counts[owner] += 1
+
+        splits = {}
+        for owner, name in enumerate(("train", "validation", "test")):
+            rows = order[assignment[order] == owner]
+            splits[name] = ForecastSamples(
+                self.X[rows], self.target[rows], self.input_time[rows], self.schema,
+            )
+        return splits
+
+    def save(self, path):
+        """Save model inputs, original targets and one timestamp per forecast."""
+        # Integer seconds compress well for station grids. Preserve sub-second
+        # timestamps when the source contains them.
+        seconds = self.input_time.astype("datetime64[s]")
+        times = seconds if np.array_equal(seconds, self.input_time) else self.input_time
+        np.savez_compressed(path, X=self.X, target=self.target, input_time=times,
+                            schema=json.dumps(self.schema, separators=(",", ":")))
+
+    @classmethod
+    def load(cls, path, cfg):
+        with np.load(path, allow_pickle=False) as archive:
+            schema = json.loads(archive["schema"].item())
+            minutes = schema["time_step_minutes"]
+            if type(minutes) is not int or minutes <= 0:
+                raise ValueError("Invalid cadence in split archive.")
+            expected = _schema(cfg, minutes if cfg.time_step_minutes is None else cfg.time_step_minutes)
+            if schema != expected:
+                raise ValueError(
+                    "Split features, target, lead time or classes differ from the test configuration."
+                )
+            samples = cls(archive["X"], archive["target"], archive["input_time"], schema)
+        n = len(samples.target)
+        if (samples.target.shape != (n,) or samples.input_time.shape != (n,)
+                or samples.X.shape != (n, len(schema["features"]))):
+            raise ValueError("Split archive contains inconsistent array dimensions.")
+        return samples
+
+
 class TrainingWorkflow:
     def __init__(self, config: TrainConfig):
         self.config = config
         self.reader = StationDataReader()
 
+    def prepare_splits(self):
+        cfg = self.config
+        if str(cfg.target_station) not in [str(station) for station in cfg.stations]:
+            raise ValueError("target_station must be included in stations.")
+        samples = ForecastSamples.from_events(cfg, self.reader)
+        return samples.split(cfg.random_seed)
+
     def run(self):
         import tensorflow as tf
+        from .models.mlp import MLPNowcaster
 
         cfg = self.config
-        if cfg.target_station not in [str(station) for station in cfg.stations]:
-            raise ValueError("target_station must be included in stations.")
-
         np.random.seed(cfg.random_seed)
         tf.random.set_seed(cfg.random_seed)
-
-        data = self.reader.load_station_inputs(
-            stations=cfg.stations,
-            directory=cfg.inputs_dir,
-            target_column=cfg.target_column,
-            feature_columns=cfg.feature_columns,
-        )
-
-        X, y, event_ids, class_means = self._prepare_data(data)
-        if len(y) < 10:
-            raise ValueError("At least 10 valid samples are required for the 80/10/10 split.")
-
-        # Preserve the original random 80/10/10 train/validation/test split.
-        X_train, X_temp, y_train, y_temp = train_test_split(
-            X, y, test_size=0.2, shuffle=True, random_state=cfg.random_seed
-        )
-        X_validation, X_test, y_validation, y_test = train_test_split(
-            X_temp, y_temp, test_size=0.5, shuffle=True, random_state=cfg.random_seed
-        )
-
+        splits = self.prepare_splits()
+        train, validation, test = (splits[name] for name in ("train", "validation", "test"))
+        _, class_means = make_class_bins(cfg.class_intervals)
         model = MLPNowcaster(
-            input_size=X_train.shape[1],
-            n_classes=len(class_means),
-            hidden_units=cfg.hidden_units,
-            learning_rate=cfg.learning_rate,
+            input_size=train.X.shape[1], n_classes=len(class_means),
+            hidden_units=cfg.hidden_units, learning_rate=cfg.learning_rate,
         )
         history = model.fit(
-            X_train,
-            y_train,
-            X_validation,
-            y_validation,
-            epochs=cfg.epochs,
-            batch_size=cfg.batch_size,
-            patience=cfg.patience,
-            verbose=cfg.verbose,
+            train.X, train.labels(), validation.X, validation.labels(),
+            epochs=cfg.epochs, batch_size=cfg.batch_size, patience=cfg.patience, verbose=cfg.verbose,
         )
+        predictions = model.predict_probabilities(test.X).argmax(axis=1)
+        metrics = calc_metrics(test.labels(), predictions, class_means)
 
-        os.makedirs(cfg.model_dir, exist_ok=True)
-        model_path = os.path.join(
-            cfg.model_dir,
-            f"nowcast_station_{cfg.target_station}_"  
-            f"horizon_{cfg.forecast_horizon_in_time_steps}.keras",
+        output = Path(cfg.model_dir)
+        output.mkdir(parents=True, exist_ok=True)
+        model_path = output / (
+            f"nowcast_station_{cfg.target_station}_horizon_{cfg.forecast_horizon_in_time_steps}.keras"
         )
-        model.save(model_path)
-
-        metadata_path = os.path.splitext(model_path)[0] + ".json"
+        split_dir = model_path.with_suffix(".splits")
         metadata = {
             "stations": [str(station) for station in cfg.stations],
             "target_station": str(cfg.target_station),
             "target_column": cfg.target_column,
             "feature_columns": cfg.feature_columns,
             "forecast_horizon_in_time_steps": cfg.forecast_horizon_in_time_steps,
+            "time_step_minutes": train.schema["time_step_minutes"],
             "class_intervals": cfg.class_intervals,
             "history": history.history,
         }
-        with open(metadata_path, "w", encoding="utf-8") as file:
-            json.dump(metadata, file, indent=2)
-
-        predictions = model.predict_probabilities(X_test).argmax(axis=1)
-        metrics = calc_metrics(y_test, predictions, class_means)
-        return model_path, metrics
-
-    def _prepare_data(self, data):
-        cfg = self.config
-        stations = [str(station) for station in cfg.stations]
-        target_station = str(cfg.target_station)
-
-        feature_names = [
-            f"{column}_{station}"
-            for station in stations
-            for column in cfg.feature_columns
-        ]
-        target_name = f"{cfg.target_column}_{target_station}"
-        event_name = f"event_id_{target_station}"
-
-        needed = [*feature_names, target_name, event_name]
-        missing = set(needed) - set(data.columns)
-        if missing:
-            raise ValueError(f"Training inputs are missing columns: {sorted(missing)}")
-
-        # Shift the target within each event so the final sample of an event
-        # cannot accidentally use the first target value of the next event.
-        future_target = data.groupby(event_name)[target_name].shift(
-            -cfg.forecast_horizon_in_time_steps
-        )
-        valid = future_target.notna()
-
-        inputs = data.loc[valid, feature_names].to_numpy(dtype=float)
-        target = future_target.loc[valid].astype(float)
-        edges, class_means = make_class_bins(cfg.class_intervals)
-        labels, in_range = to_class_indices(target.to_numpy(), edges)
-
-        return inputs[in_range], labels, data.loc[valid].loc[in_range].index, class_means
+        with TemporaryDirectory(dir=output) as temp:
+            staging = Path(temp)
+            model.save(str(staging / model_path.name))
+            metadata_path = model_path.with_suffix(".json")
+            (staging / metadata_path.name).write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+            for name, samples in splits.items():
+                samples.save(staging / f"{name}.npz")
+            split_dir.mkdir(exist_ok=True)
+            for name in splits:
+                os.replace(staging / f"{name}.npz", split_dir / f"{name}.npz")
+            os.replace(staging / metadata_path.name, metadata_path)
+            os.replace(staging / model_path.name, model_path)
+        return str(model_path), metrics
 
 
 class TestingWorkflow:
-    """Evaluate a saved model against independently prepared event datasets."""
+    """Evaluate an archived split or independent station event inputs."""
 
     def __init__(self, config: TestConfig):
         self.config = config
         self.reader = StationDataReader()
 
     def run(self):
+        from .models.mlp import MLPNowcaster
+
         cfg = self.config
+        if cfg.inputs_dir is not None:
+            samples = ForecastSamples.from_events(cfg, self.reader)
+        else:
+            path = cfg.split_file or Path(cfg.model_path).with_suffix(".splits") / "test.npz"
+            samples = ForecastSamples.load(path, cfg)
+        if not len(samples.target):
+            raise ValueError("No valid test targets fall within the configured class intervals.")
+        labels = samples.labels()
+        _, class_means = make_class_bins(cfg.class_intervals)
         model = MLPNowcaster.load(cfg.model_path)
-
-        data = self.reader.load_station_inputs(
-            stations=cfg.stations,
-            directory=cfg.inputs_dir,
-            target_column=cfg.target_column,
-            feature_columns=cfg.feature_columns,
-        )
-
-        stations = [str(station) for station in cfg.stations]
-        target_station = str(cfg.target_station)
-        feature_names = [
-            f"{column}_{station}"
-            for station in stations
-            for column in cfg.feature_columns
-        ]
-        target_name = f"{cfg.target_column}_{target_station}"
-        event_name = f"event_id_{target_station}"
-
-        future_target = data.groupby(event_name)[target_name].shift(
-            -cfg.forecast_horizon_in_time_steps
-        )
-        valid = future_target.notna()
-
-        X = data.loc[valid, feature_names].to_numpy(dtype=float)
-        target = future_target.loc[valid].to_numpy(dtype=float)
-
-        edges, class_means = make_class_bins(cfg.class_intervals)
-        y_true, in_range = to_class_indices(target, edges)
-        X = X[in_range]
-
-        if len(y_true) == 0:
-            raise ValueError("No test targets fall within the configured class intervals.")
-
-        probabilities = model.predict_probabilities(X)
+        probabilities = model.predict_probabilities(samples.X)
         if probabilities.shape[1] != len(class_means):
-            raise ValueError(
-                "The number of test classes does not match the saved model output."
-            )
-
-        y_pred = probabilities.argmax(axis=1)
-        metrics = calc_metrics(y_true, y_pred, class_means)
-        return metrics
+            raise ValueError("The number of test classes does not match the saved model output.")
+        return calc_metrics(labels, probabilities.argmax(axis=1), class_means)

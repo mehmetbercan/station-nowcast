@@ -15,8 +15,14 @@ station-nowcast/
 ├── README.md
 ├── LICENSE
 ├── CITATION.cff
-├── configs/
-│   └── example.yaml
+├── example/
+│   ├── configs/
+│   │    ├── create_events.yaml
+│   │    ├── test.yaml
+│   │    └── train.yaml
+│   ├── inputs/
+│   │    └── station_data.csv
+│   └── outputs/
 ├── docs/
 │   └── usage.md
 ├── src/
@@ -54,7 +60,7 @@ python -m pip install .
 Run the workflow from the command line:  
 
 ```bash
-station-nowcast train --config D:/PROJECTS/station-nowcast/examples/configs/train.yaml
+station-nowcast train --config D:/PROJECTS/station-nowcast/example/configs/train.yaml
 ```  
 
 The workflow can also be used from Python. See [`docs/usage.md`](docs/usage.md)  

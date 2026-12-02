@@ -1,0 +1,14 @@
+training_config: "train.yaml"
+
+data:
+  split_file: 'D:\PROJECTS\station-nowcast\example\outputs\models\mlp\v0\nowcast_station_18186_horizon_1.splits\test.npz'
+
+
+# Optional: override the model path from the training config.
+# model_path: "D:/.../custom_model.keras"
+
+# Defaults to the saved test.npz beside the model, in its .splits directory.
+# To evaluate another archive, set a path relative to this YAML or an absolute path.
+# data:
+#   split_file: 'D:\PROJECTS\station-nowcast\example\outputs\models\mlp\v0\nowcast_station_18186_horizon_1.splits\validation.npz'
+# For separate station event files, use data.inputs_dir instead.

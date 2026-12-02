@@ -40,11 +40,12 @@ class TrainConfig:
     learning_rate: float = 0.001
     verbose: int = 1
     random_seed: int = 42
+    time_step_minutes: Optional[int] = None
 
 
 @dataclass
 class TestConfig:
-    inputs_dir: str
+    inputs_dir: Optional[str]
     model_path: str
     stations: List[str]
     target_station: str
@@ -52,6 +53,8 @@ class TestConfig:
     feature_columns: List[str]
     forecast_horizon_in_time_steps: int
     class_intervals: List[Tuple[float, float]]
+    time_step_minutes: Optional[int] = None
+    split_file: Optional[str] = None
 
 
 def load_yaml(path: str, config_class):
@@ -104,6 +107,7 @@ def load_yaml(path: str, config_class):
             learning_rate=training["learning_rate"],
             verbose=training.get("verbose", 1),
             random_seed=training.get("random_seed", 42),
+            time_step_minutes=nowcast.get("time_step_minutes"),
         )
     if config_class is TestConfig:
         from pathlib import Path
@@ -113,7 +117,13 @@ def load_yaml(path: str, config_class):
             training_path = Path(path).resolve().parent / training_path
 
         train_config = load_yaml(str(training_path), TrainConfig)
-        inputs_dir = raw["data"]["inputs_dir"]
+        data = raw.get("data", {})
+        inputs_dir = data.get("inputs_dir")
+        split_file = data.get("split_file")
+        if inputs_dir is not None and split_file is not None:
+            raise ValueError("Choose either data.inputs_dir or data.split_file.")
+        if split_file is not None:
+            split_file = str(Path(path).resolve().parent / split_file)
 
         model_path = raw.get("model_path")
         if model_path is None:
@@ -134,6 +144,8 @@ def load_yaml(path: str, config_class):
                 train_config.forecast_horizon_in_time_steps
             ),
             class_intervals=train_config.class_intervals,
+            time_step_minutes=train_config.time_step_minutes,
+            split_file=split_file,
         )
 
     return config_class(**raw)

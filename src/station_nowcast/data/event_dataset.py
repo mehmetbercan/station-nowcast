@@ -88,6 +88,7 @@ class EventDatasetCreator:
                 )
             )
             result = result.loc[:, keep_columns]
+            result.attrs["time_step_minutes"] = cfg.time_step_minutes
 
             joblib.dump(
                 result,
@@ -143,15 +144,13 @@ class EventDatasetCreator:
 
     def _summarize_events(self, frame: pd.DataFrame) -> pd.DataFrame:
         precipitation = self.config.precipitation_column
-        summary = (
-            frame.dropna(subset=["event_id"])
-            .groupby("event_id")
-            .agg(
-                start=(precipitation, lambda values: values.index.min()),
-                end=(precipitation, lambda values: values.index.max()),
-                total_precip=(precipitation, "sum"),
-            )
-        )
+        event_ids = frame["event_id"]
+        event_times = frame.index.to_series().groupby(event_ids)
+        summary = pd.DataFrame({
+            "start": event_times.min(),
+            "end": event_times.max(),
+            "total_precip": frame[precipitation].groupby(event_ids).sum(),
+        })
 
         timestep_hours = self.config.time_step_minutes / 60
         summary["duration_hours"] = (

@@ -1,7 +1,0 @@
-training_config: "train.yaml"
-
-data:
-  inputs_dir: "D:/PROJECTS/station-nowcast/examples/outputs/training_inputs/events_2stations"
-
-# Optional: override the model path from the training config.
-# model_path: "D:/.../custom_model.keras"
