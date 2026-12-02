@@ -1,0 +1,18 @@
+data:
+  input_path: observations.csv
+  stations: [21]
+  timestamp_column: time
+  station_column: station
+  precipitation_column: rain
+  feature_columns: [sensor]
+
+events:
+  time_step_minutes: 15
+  mit_cold_hours: 1
+  mit_warm_hours: 2
+  global_event_buffer_hours: 0
+  event_total_threshold_1h: 0
+  event_total_threshold_longer: 0
+
+output:
+  directory: events

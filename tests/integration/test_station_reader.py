@@ -8,7 +8,7 @@ import pandas as pd
 from station_nowcast.data.reader import StationDataReader
 
 
-class StationInputTests(unittest.TestCase):
+class TestStationDataReader(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

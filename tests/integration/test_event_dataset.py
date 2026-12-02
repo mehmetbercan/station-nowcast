@@ -9,7 +9,7 @@ from station_nowcast.config import CreateEventsConfig
 from station_nowcast.data.event_dataset import EventDatasetCreator
 
 
-class SharedRainEventTests(unittest.TestCase):
+class TestEventDatasetCreator(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

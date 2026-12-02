@@ -6,7 +6,7 @@ import numpy as np
 from station_nowcast.metrics import calc_metrics, make_class_bins, to_class_indices
 
 
-class PrecipitationMetricTests(unittest.TestCase):
+class TestPrecipitationMetrics(unittest.TestCase):
     def test_interval_boundaries_and_missing_observations(self):
         edges, means = make_class_bins([(0, 2), (2, 6)])
         self.assertEqual(means, [1, 4])

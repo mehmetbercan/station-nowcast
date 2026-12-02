@@ -1,0 +1,25 @@
+data:
+  inputs_dir: events/events_1stations
+  stations: [21]
+
+nowcast:
+  target_station: 21
+  target_column: cum_pcp
+  feature_columns: [sensor]
+  forecast_horizon_in_time_steps: 2
+
+model:
+  type: mlp
+  hidden_units: 4
+
+training:
+  epochs: 1
+  batch_size: 8
+  patience: 1
+  learning_rate: 0.001
+  verbose: 0
+  random_seed: 42
+  class_intervals: [[0, 16], [16, 40]]
+
+output:
+  model_dir: models
