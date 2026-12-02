@@ -40,11 +40,11 @@ station-nowcast/
 │      │   └── mlp.py             # builds, trains, saves, and loads the MLP
 │      └── metrics.py             # evaluates test predictions
 └── tests/
-    ├── test_cli_forecasts.py
-    ├── test_forecast_splits.py
-    ├── test_precipitation_metrics.py
-    ├── test_shared_rain_events.py
-    └── test_station_inputs.py
+    ├── fixtures
+    ├── integration
+    ├── unit
+    ├── __inti__.py
+    └── README.md
 ```  
 
 ## Installation  
