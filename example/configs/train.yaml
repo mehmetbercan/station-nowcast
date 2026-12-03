@@ -25,6 +25,11 @@ training:
   learning_rate: 0.001
   verbose: 1
   random_seed: 42
+  # Percentages must total 100. Use e.g. 90/10/0 for a separate test period.
+  split_percentages:
+    train: 80
+    validation: 10
+    test: 10
 
   # Aim for class intervals that distribute cumulative precipitation evenly.
   class_intervals:

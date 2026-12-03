@@ -39,19 +39,23 @@ class MLPNowcaster:
         patience: int,
         verbose: int = 1,
     ):
-        early_stopping = callbacks.EarlyStopping(
-            monitor="val_loss",
-            patience=patience,
-            restore_best_weights=True,
-            verbose=verbose,
-        )
+        validation_data = None
+        fit_callbacks = []
+        if X_validation is not None:
+            validation_data = (X_validation, y_validation)
+            fit_callbacks.append(callbacks.EarlyStopping(
+                monitor="val_loss",
+                patience=patience,
+                restore_best_weights=True,
+                verbose=verbose,
+            ))
         return self.model.fit(
             X_train,
             y_train,
-            validation_data=(X_validation, y_validation),
+            validation_data=validation_data,
             epochs=epochs,
             batch_size=batch_size,
-            callbacks=[early_stopping],
+            callbacks=fit_callbacks,
             verbose=verbose,
         )
 

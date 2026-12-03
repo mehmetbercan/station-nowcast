@@ -2,14 +2,14 @@
 
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import numpy as np
 import pandas as pd
 
-from .config import CreateEventsConfig, TestConfig, TrainConfig
+from .config import CreateEventsConfig, SplitPercentages, TestConfig, TrainConfig
 from .data.event_dataset import EventDatasetCreator
 from .data.reader import StationDataReader
 from .metrics import calc_metrics, make_class_bins, to_class_indices
@@ -52,6 +52,22 @@ def _step_minutes(data, event_column, configured):
         if minutes >= 1 and float(minutes).is_integer():
             return int(minutes)
     raise ValueError("Set nowcast.time_step_minutes to the cadence used by create-events.")
+
+
+def _disjoint_seeds(order, starts, lead, required):
+    """Find one pair per active split without reusing input or target times."""
+    used = set()
+    seeds = []
+    for i in order:
+        start = int(starts[i])
+        end = start + lead
+        if start in used or end in used:
+            continue
+        used.update((start, end))
+        seeds.append(i)
+        if len(seeds) == required:
+            break
+    return seeds
 
 
 @dataclass
@@ -102,34 +118,32 @@ class ForecastSamples:
             raise ValueError("Split contains targets outside the configured classes.")
         return labels
 
-    def split(self, seed):
+    def split(self, seed, percentages=SplitPercentages()):
         """Shuffle forecast pairs and give each timestamp exactly one split owner."""
+        active = {name: share for name, share in asdict(percentages).items() if share > 0}
+        weights = np.array(list(active.values()), dtype=float) / 100
         n = len(self.target)
-        if n < 10:
-            raise ValueError("At least 10 valid forecast pairs are required for the 80/10/10 split.")
         order = np.random.default_rng(seed).permutation(n)
         starts = self.input_time.astype("datetime64[ns]").astype(np.int64)
         lead = pd.Timedelta(minutes=self.schema["time_step_minutes"]
                             * self.schema["forecast_horizon_in_time_steps"]).value
         owners = {}
         assignment = np.full(n, -1, dtype=np.int8)
-        counts = np.zeros(3, dtype=int)
-        weights = np.array([0.8, 0.1, 0.1])
+        counts = np.zeros(len(active), dtype=int)
+        seeds = _disjoint_seeds(order, starts, lead, len(active))
+        if len(seeds) < len(active):
+            # At a fixed lead the pairs form chains. Starting at the earliest
+            # end of each chain yields the maximum number of disjoint pairs.
+            seeds = _disjoint_seeds(np.argsort(starts), starts, lead, len(active))
+        if len(seeds) < len(active):
+            raise ValueError("Too few forecast pairs with distinct timestamps for the requested splits.")
 
-        # Give each split a disjoint pair, even for a single short storm.
-        # Each pair touches at most two others at a fixed positive lead.
-        split_id = 0
-        for i in order:
+        for split_id, i in enumerate(seeds):
             start = int(starts[i])
             end = start + lead
-            if start in owners or end in owners:
-                continue
             owners[start] = owners[end] = split_id
             assignment[i] = split_id
             counts[split_id] += 1
-            split_id += 1
-            if split_id == len(weights):
-                break
 
         for i in order:
             if assignment[i] >= 0:
@@ -148,7 +162,7 @@ class ForecastSamples:
             counts[owner] += 1
 
         splits = {}
-        for owner, name in enumerate(("train", "validation", "test")):
+        for owner, name in enumerate(active):
             rows = order[assignment[order] == owner]
             splits[name] = ForecastSamples(
                 self.X[rows], self.target[rows], self.input_time[rows], self.schema,
@@ -194,7 +208,7 @@ class TrainingWorkflow:
         if str(cfg.target_station) not in [str(station) for station in cfg.stations]:
             raise ValueError("target_station must be included in stations.")
         samples = ForecastSamples.from_events(cfg, self.reader)
-        return samples.split(cfg.random_seed)
+        return samples.split(cfg.random_seed, cfg.split_percentages)
 
     def run(self):
         import tensorflow as tf
@@ -204,18 +218,24 @@ class TrainingWorkflow:
         np.random.seed(cfg.random_seed)
         tf.random.set_seed(cfg.random_seed)
         splits = self.prepare_splits()
-        train, validation, test = (splits[name] for name in ("train", "validation", "test"))
+        train = splits["train"]
+        validation = splits.get("validation")
+        test = splits.get("test")
         _, class_means = make_class_bins(cfg.class_intervals)
         model = MLPNowcaster(
             input_size=train.X.shape[1], n_classes=len(class_means),
             hidden_units=cfg.hidden_units, learning_rate=cfg.learning_rate,
         )
         history = model.fit(
-            train.X, train.labels(), validation.X, validation.labels(),
+            train.X, train.labels(),
+            validation.X if validation is not None else None,
+            validation.labels() if validation is not None else None,
             epochs=cfg.epochs, batch_size=cfg.batch_size, patience=cfg.patience, verbose=cfg.verbose,
         )
-        predictions = model.predict_probabilities(test.X).argmax(axis=1)
-        metrics = calc_metrics(test.labels(), predictions, class_means)
+        metrics = {}
+        if test is not None:
+            predictions = model.predict_probabilities(test.X).argmax(axis=1)
+            metrics = calc_metrics(test.labels(), predictions, class_means)
 
         output = Path(cfg.model_dir)
         output.mkdir(parents=True, exist_ok=True)
@@ -231,6 +251,10 @@ class TrainingWorkflow:
             "forecast_horizon_in_time_steps": cfg.forecast_horizon_in_time_steps,
             "time_step_minutes": train.schema["time_step_minutes"],
             "class_intervals": cfg.class_intervals,
+            "split_percentages": asdict(cfg.split_percentages),
+            "split_counts": {name: len(splits[name].target) if name in splits else 0
+                             for name in asdict(cfg.split_percentages)},
+            "random_seed": cfg.random_seed,
             "history": history.history,
         }
         with TemporaryDirectory(dir=output) as temp:
@@ -243,6 +267,9 @@ class TrainingWorkflow:
             split_dir.mkdir(exist_ok=True)
             for name in splits:
                 os.replace(staging / f"{name}.npz", split_dir / f"{name}.npz")
+            for name in ("validation", "test"):
+                if name not in splits:
+                    (split_dir / f"{name}.npz").unlink(missing_ok=True)
             os.replace(staging / metadata_path.name, metadata_path)
             os.replace(staging / model_path.name, model_path)
         return str(model_path), metrics
@@ -263,6 +290,11 @@ class TestingWorkflow:
             samples = ForecastSamples.from_events(cfg, self.reader)
         else:
             path = cfg.split_file or Path(cfg.model_path).with_suffix(".splits") / "test.npz"
+            if cfg.split_file is None and not path.is_file():
+                raise FileNotFoundError(
+                    "No internal test archive. Set data.inputs_dir in the test YAML "
+                    "to the event files for your separate test period, or set data.split_file."
+                )
             samples = ForecastSamples.load(path, cfg)
         if not len(samples.target):
             raise ValueError("No valid test targets fall within the configured class intervals.")

@@ -36,6 +36,9 @@ def train(config):
     ).run()
 
     click.echo(f"Model saved to: {model_path}")
+    if not metrics:
+        click.echo("Internal testing disabled (test: 0). Use the test command for a separate period.")
+        return
     click.echo("Holdout metrics:")
     for name, value in metrics.items():
         if name != "ConfusionMatrix":

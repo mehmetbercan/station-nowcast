@@ -1,6 +1,7 @@
 """Configuration dataclasses and YAML loading."""
 
 from dataclasses import dataclass
+from math import isclose
 from typing import List, Optional, Tuple
 
 import yaml, os
@@ -23,6 +24,29 @@ class CreateEventsConfig:
     event_total_threshold_longer: float
 
 
+@dataclass(frozen=True)
+class SplitPercentages:
+    train: float = 80
+    validation: float = 10
+    test: float = 10
+
+    def __post_init__(self):
+        values = (self.train, self.validation, self.test)
+        if any(type(value) not in (int, float) or not 0 <= value <= 100 for value in values):
+            raise ValueError("Split percentages must be numbers between 0 and 100.")
+        if self.train == 0 or not isclose(sum(values), 100, rel_tol=0, abs_tol=1e-9):
+            raise ValueError("Split percentages must sum to 100 with a positive training share.")
+
+    @classmethod
+    def from_training_yaml(cls, training):
+        if "split_percentages" not in training:
+            return cls()
+        values = training["split_percentages"]
+        if not isinstance(values, dict) or set(values) != {"train", "validation", "test"}:
+            raise ValueError("training.split_percentages requires train, validation and test.")
+        return cls(**values)
+
+
 @dataclass
 class TrainConfig:
     inputs_dir: str
@@ -41,6 +65,7 @@ class TrainConfig:
     verbose: int = 1
     random_seed: int = 42
     time_step_minutes: Optional[int] = None
+    split_percentages: SplitPercentages = SplitPercentages()
 
 
 @dataclass
@@ -108,6 +133,7 @@ def load_yaml(path: str, config_class):
             verbose=training.get("verbose", 1),
             random_seed=training.get("random_seed", 42),
             time_step_minutes=nowcast.get("time_step_minutes"),
+            split_percentages=SplitPercentages.from_training_yaml(training),
         )
     if config_class is TestConfig:
         from pathlib import Path

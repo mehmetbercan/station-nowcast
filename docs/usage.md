@@ -90,6 +90,10 @@ training:
   learning_rate: 0.001
   verbose: 1
   random_seed: 42
+  split_percentages:
+    train: 80
+    validation: 10
+    test: 10
 
   # Aim for class intervals that distribute cumulative precipitation evenly.
   class_intervals:
@@ -159,7 +163,7 @@ metrics = TestingWorkflow(config).run()
 
 ## Outputs  
 
-The workflow is intended to save probabilistic precipitation predictions and any relevant evaluation or run artifacts to the configured output directory. Consult the configuration and model documentation for the exact output format.  
+The workflow is intended to save probabilistic precipitation predictions and any relevant evaluation or run artifacts to the configured output directory. Consult the configuration for the exact output format.  
 
 ## Troubleshooting
 
